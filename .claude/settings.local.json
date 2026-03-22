@@ -3,7 +3,9 @@
     "allow": [
       "Bash(dotnet restore:*)",
       "Bash(dotnet build:*)",
-      "Bash(docker compose:*)"
+      "Bash(docker compose:*)",
+      "Bash(powershell -NoProfile -ExecutionPolicy Bypass -File deploy.ps1)",
+      "Bash(ssh:*)"
     ]
   }
 }

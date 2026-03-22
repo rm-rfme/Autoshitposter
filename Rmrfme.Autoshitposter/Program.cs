@@ -11,80 +11,103 @@ using Telegram.Bot.Types.Enums;
 
 var builder = WebApplication.CreateBuilder(args);
 
-// ── Конфигурация ──────────────────────────────────────────────────────────────
+// ── Config ────────────────────────────────────────────────────────────────────
 builder.Services.Configure<BotOptions>(builder.Configuration.GetSection("Bot"));
 builder.Services.Configure<ScheduleOptions>(builder.Configuration.GetSection("Schedule"));
 
-// ── База данных ───────────────────────────────────────────────────────────────
+// ── Database ──────────────────────────────────────────────────────────────────
 builder.Services.AddDbContext<AppDbContext>(opt =>
     opt.UseNpgsql(builder.Configuration.GetConnectionString("Default")
         ?? throw new InvalidOperationException("ConnectionStrings:Default обязателен")));
 
-// ── Telegram-клиент ───────────────────────────────────────────────────────────
+// ── Telegram client ───────────────────────────────────────────────────────────
 var botToken = builder.Configuration["Bot:Token"]
     ?? throw new InvalidOperationException("Bot:Token обязателен");
 
-builder.Services.AddSingleton<ITelegramBotClient>(
-    _ => new TelegramBotClient(botToken));
+builder.Services.AddSingleton<ITelegramBotClient>(_ => new TelegramBotClient(botToken));
 
-// ── Сервисы приложения ────────────────────────────────────────────────────────
+// ── Application services ──────────────────────────────────────────────────────
 builder.Services.AddSingleton<PublisherState>();
 builder.Services.AddSingleton<QueueBatchNotifier>();
+builder.Services.AddSingleton<UserSessionService>();
+
 builder.Services.AddScoped<ScheduleService>();
+builder.Services.AddScoped<QueueBalancer>();
 builder.Services.AddScoped<BotUpdateHandler>();
+
 builder.Services.AddHostedService<PublisherService>();
+builder.Services.AddHostedService<QueueNotificationService>();
 
 // ─────────────────────────────────────────────────────────────────────────────
 var app = builder.Build();
 
-// ── Применяем миграции и засеиваем расписание при первом запуске ──────────────
+// ── Migrations + bootstrap ────────────────────────────────────────────────────
 using (var scope = app.Services.CreateScope())
 {
-    var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+    var db       = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+    var botOpts  = app.Configuration.GetSection("Bot").Get<BotOptions>() ?? new();
+    var schedOpts = app.Configuration.GetSection("Schedule").Get<ScheduleOptions>() ?? new();
+
     await db.Database.MigrateAsync();
 
-    // При первом старте создаём строку расписания из конфига.
-    // В дальнейшем расписание редактируется напрямую в БД.
-    if (!await db.ChannelSchedules.AnyAsync())
+    // Bootstrap: create first managed channel + schedule from config if none exist
+    if (botOpts.BootstrapOwnerId != 0
+        && !string.IsNullOrWhiteSpace(botOpts.BootstrapChannelId)
+        && !await db.ManagedChannels.AnyAsync())
     {
-        var schedOpts = app.Configuration.GetSection("Schedule").Get<ScheduleOptions>() ?? new();
-        db.ChannelSchedules.Add(schedOpts.ToEntity());
+        // Ensure owner user exists
+        if (!await db.BotUsers.AnyAsync(u => u.Id == botOpts.BootstrapOwnerId))
+        {
+            db.BotUsers.Add(new BotUser { Id = botOpts.BootstrapOwnerId });
+            await db.SaveChangesAsync();
+        }
+
+        var channel = new ManagedChannel
+        {
+            TelegramChannelId = botOpts.BootstrapChannelId,
+            OwnerUserId       = botOpts.BootstrapOwnerId,
+            IsActive          = true,
+        };
+        db.ManagedChannels.Add(channel);
         await db.SaveChangesAsync();
+
+        db.ChannelSchedules.Add(schedOpts.ToEntity(channel.Id));
+        await db.SaveChangesAsync();
+
         app.Logger.LogInformation(
-            "Расписание создано из конфига: режим={Mode}, шаг={Value}, TZ={Tz}",
-            schedOpts.IntervalMode, schedOpts.IntervalValue, schedOpts.Timezone);
+            "Bootstrap: создан канал {Channel} для пользователя {Owner}",
+            botOpts.BootstrapChannelId, botOpts.BootstrapOwnerId);
     }
 }
 
-// ── Регистрируем webhook и команды бота ───────────────────────────────────────
-var botOpts = app.Configuration.GetSection("Bot").Get<BotOptions>()!;
-if (!string.IsNullOrWhiteSpace(botOpts.WebhookUrl))
+// ── Register webhook + bot commands ───────────────────────────────────────────
+var botOpts2 = app.Configuration.GetSection("Bot").Get<BotOptions>()!;
+if (!string.IsNullOrWhiteSpace(botOpts2.WebhookUrl))
 {
-    var bot = app.Services.GetRequiredService<ITelegramBotClient>();
+    var bot         = app.Services.GetRequiredService<ITelegramBotClient>();
+    var webhookUrl  = $"{botOpts2.WebhookUrl.TrimEnd('/')}/webhook";
 
-    // Регистрируем webhook с секретным токеном — Telegram будет добавлять его
-    // в заголовок X-Telegram-Bot-Api-Secret-Token при каждом запросе.
-    var webhookUrl = $"{botOpts.WebhookUrl.TrimEnd('/')}/webhook";
     await bot.SetWebhook(webhookUrl,
-        secretToken:    botOpts.WebhookSecret,
-        allowedUpdates: [UpdateType.Message, UpdateType.CallbackQuery]);
+        secretToken:    botOpts2.WebhookSecret,
+        allowedUpdates: [UpdateType.Message, UpdateType.CallbackQuery, UpdateType.MyChatMember]);
 
-    // Регистрируем команды — Telegram показывает их в интерфейсе как подсказки.
     await bot.SetMyCommands(new BotCommand[]
     {
-        new() { Command = "start",  Description = "Приветствие" },
-        new() { Command = "admin",  Description = "Управление очередью" },
-        new() { Command = "queue",  Description = "Список ближайших постов" },
-        new() { Command = "stats",  Description = "Статистика очереди" },
-        new() { Command = "pause",  Description = "Приостановить публикацию" },
-        new() { Command = "resume", Description = "Возобновить публикацию" },
-        new() { Command = "help",   Description = "Справка" },
+        new() { Command = "start",    Description = "Приветствие" },
+        new() { Command = "admin",    Description = "Управление очередью" },
+        new() { Command = "channels", Description = "Список ваших каналов" },
+        new() { Command = "queue",    Description = "Просмотр очереди" },
+        new() { Command = "stats",    Description = "Статистика" },
+        new() { Command = "pause",    Description = "Приостановить публикацию" },
+        new() { Command = "resume",   Description = "Возобновить публикацию" },
+        new() { Command = "connect",  Description = "Подключить канал" },
+        new() { Command = "help",     Description = "Справка" },
     });
 
     app.Logger.LogInformation("Webhook зарегистрирован: {Url}", webhookUrl);
 }
 
-// ── Эндпоинты ─────────────────────────────────────────────────────────────────
+// ── Endpoints ─────────────────────────────────────────────────────────────────
 
 app.MapGet("/health", () => Results.Ok(new { status = "ok", utc = DateTime.UtcNow }));
 
@@ -94,7 +117,6 @@ app.MapPost("/webhook", async (
     IOptions<BotOptions> options,
     ILogger<Program>     logger) =>
 {
-    // Проверяем секретный токен, который Telegram присылает в заголовке
     var secret = request.Headers["X-Telegram-Bot-Api-Secret-Token"].FirstOrDefault();
     if (secret != options.Value.WebhookSecret)
         return Results.Unauthorized();

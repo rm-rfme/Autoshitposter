@@ -2,7 +2,8 @@ namespace Autoshitposter.Domain;
 
 public class ChannelSchedule
 {
-    public int Id { get; set; }
+    /// <summary>PK and FK to ManagedChannel (1:1 relationship).</summary>
+    public int ManagedChannelId { get; set; }
 
     /// <summary>IANA timezone, e.g. "Europe/Moscow".</summary>
     public string TimeZone { get; set; } = "UTC";
@@ -25,6 +26,9 @@ public class ChannelSchedule
     public int? FixedMinute { get; set; } = 0;
 
     public bool IsEnabled { get; set; } = true;
+
+    // Navigation
+    public ManagedChannel? Channel { get; set; }
 }
 
 public enum IntervalMode { Hours, Minutes }

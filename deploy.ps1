@@ -33,7 +33,9 @@ if (Test-Path $LocalArchive) {
 }
 
 Write-Step "Building project archive"
-& tar -C $ProjectDir -czf $LocalArchive "docker-compose.yml" "global.json" "$ProjectName.sln" $ProjectName
+$TarExe = "$env:SystemRoot\System32\tar.exe"
+if (-not (Test-Path $TarExe)) { $TarExe = "tar" }
+& $TarExe -C $ProjectDir -czf $LocalArchive "docker-compose.yml" "global.json" "$ProjectName.sln" ".env.example" $ProjectName
 if ($LASTEXITCODE -ne 0) {
     throw "tar failed with exit code $LASTEXITCODE"
 }
@@ -57,6 +59,8 @@ $cmds = @(
     "echo '[remote] extracting new files'"
     "tar -xzf '$RemoteArchive' -C '$RemoteDir'"
     "if [ ! -f '$RemoteDir/.env' ] && [ -f '$RemoteDir/.env.example' ]; then echo '[remote] .env not found, creating from .env.example'; cp '$RemoteDir/.env.example' '$RemoteDir/.env'; fi"
+    "echo '[remote] migrating old .env keys to new names (idempotent)'"
+    "if [ -f '$RemoteDir/.env' ]; then sed -i 's/^BOT__OWNERID=/BOT__BOOTSTRAPOWNERID=/g' '$RemoteDir/.env'; sed -i 's/^BOT__TARGETCHANNELID=/BOT__BOOTSTRAPCHANNELID=/g' '$RemoteDir/.env'; sed -i '/^BOT__POSTFOOTER=/d' '$RemoteDir/.env'; fi"
     "echo '[remote] starting containers'"
     "cd '$RemoteDir' && docker compose up -d --build --force-recreate"
     "echo '[remote] cleanup temp archive'"

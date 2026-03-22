@@ -1,25 +1,20 @@
 using Autoshitposter.Data;
 using Autoshitposter.Domain;
-using Autoshitposter.Options;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Options;
 using Telegram.Bot;
 using Telegram.Bot.Types;
 
 namespace Autoshitposter.Services;
 
 /// <summary>
-/// Фоновый сервис: каждые 30 секунд проверяет очередь и публикует подошедшие посты в канал.
+/// Background service: every 30 seconds publishes all due posts across all active channels.
 /// </summary>
 public class PublisherService(
     IServiceScopeFactory      scopeFactory,
     ITelegramBotClient        bot,
     PublisherState            publisherState,
-    IOptions<BotOptions>      botOptions,
     ILogger<PublisherService> logger) : BackgroundService
 {
-    private readonly BotOptions _botOptions = botOptions.Value;
-
     protected override async Task ExecuteAsync(CancellationToken ct)
     {
         logger.LogInformation("Сервис публикации запущен");
@@ -27,16 +22,13 @@ public class PublisherService(
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(30));
         while (await timer.WaitForNextTickAsync(ct))
         {
-            if (publisherState.IsPaused)
+            if (publisherState.IsGloballyPaused)
             {
-                logger.LogDebug("Публикация приостановлена, пропускаем тик");
+                logger.LogDebug("Публикация приостановлена (глобально), пропускаем тик");
                 continue;
             }
 
-            try
-            {
-                await PublishDuePostsAsync(ct);
-            }
+            try { await PublishDuePostsAsync(ct); }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 logger.LogError(ex, "Необработанная ошибка в тике публикации");
@@ -51,6 +43,7 @@ public class PublisherService(
 
         var due = await db.Posts
             .Where(p => p.Status == PostStatus.Queued && p.ScheduledAt <= DateTime.UtcNow)
+            .Include(p => p.Channel)
             .OrderBy(p => p.ScheduledAt)
             .ToListAsync(ct);
 
@@ -60,13 +53,21 @@ public class PublisherService(
 
         foreach (var post in due)
         {
+            // Skip channels that have publishing paused
+            if (post.Channel != null && publisherState.IsChannelPaused(post.Channel.Id))
+            {
+                logger.LogDebug("Канал {ChannelId} на паузе — пропускаем пост {PostId}",
+                    post.Channel.Id, post.Id);
+                continue;
+            }
+
             try
             {
                 await SendPostAsync(post, ct);
-
-                post.Status    = PostStatus.Published;
+                post.Status      = PostStatus.Published;
                 post.PublishedAt = DateTime.UtcNow;
-                logger.LogInformation("Пост {Id} опубликован в {Channel}", post.Id, _botOptions.TargetChannelId);
+                logger.LogInformation("Пост {Id} опубликован в канал {Channel}",
+                    post.Id, post.Channel?.TelegramChannelId ?? "unknown");
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
@@ -74,14 +75,19 @@ public class PublisherService(
                 post.Status = PostStatus.Failed;
             }
 
-            // Сохраняем результат сразу, чтобы не опубликовать пост повторно при следующем тике
             await db.SaveChangesAsync(ct);
         }
     }
 
     private Task SendPostAsync(Post post, CancellationToken ct)
     {
-        var chatId  = _botOptions.TargetChannelId;
+        if (post.Channel is null)
+        {
+            logger.LogWarning("Пост {Id} не привязан к каналу — пропускаем", post.Id);
+            return Task.CompletedTask;
+        }
+
+        var chatId  = post.Channel.TelegramChannelId;
         var fileId  = new InputFileId(post.FileId);
         var caption = BuildCaption(post);
 
@@ -96,11 +102,12 @@ public class PublisherService(
         };
     }
 
-    private string? BuildCaption(Post post)
+    private static string? BuildCaption(Post post)
     {
-        var footer = _botOptions.PostFooter;
-        if (string.IsNullOrEmpty(footer))
-            return post.Caption;
+        if (post.SkipFooter) return post.Caption;
+
+        var footer = post.Channel?.Footer;
+        if (string.IsNullOrEmpty(footer)) return post.Caption;
 
         return string.IsNullOrEmpty(post.Caption)
             ? footer

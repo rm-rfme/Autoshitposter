@@ -3,8 +3,8 @@ using Autoshitposter.Domain;
 namespace Autoshitposter.Options;
 
 /// <summary>
-/// Used once on first startup to seed the ChannelSchedule row in the database.
-/// After that, edit the DB row directly (future: via admin panel).
+/// Bootstrap schedule config. Used once on first startup to seed the ChannelSchedule
+/// for the bootstrap channel. Ignored once a managed channel exists.
 /// </summary>
 public class ScheduleOptions
 {
@@ -28,17 +28,18 @@ public class ScheduleOptions
     /// <summary>Minute within each hour. Only used when HourMinuteMode=Fixed.</summary>
     public int? FixedMinute { get; set; } = 0;
 
-    public ChannelSchedule ToEntity() => new()
+    public ChannelSchedule ToEntity(int managedChannelId) => new()
     {
-        TimeZone     = Timezone,
-        WindowStart  = TimeOnly.Parse(WindowStart),
-        WindowEnd    = TimeOnly.Parse(WindowEnd),
-        IntervalMode = Enum.Parse<IntervalMode>(IntervalMode, ignoreCase: true),
-        IntervalValue = IntervalValue,
-        HourMinuteMode = HourMinuteMode is null
+        ManagedChannelId = managedChannelId,
+        TimeZone         = Timezone,
+        WindowStart      = TimeOnly.Parse(WindowStart),
+        WindowEnd        = TimeOnly.Parse(WindowEnd),
+        IntervalMode     = Enum.Parse<IntervalMode>(IntervalMode, ignoreCase: true),
+        IntervalValue    = IntervalValue,
+        HourMinuteMode   = HourMinuteMode is null
             ? null
             : Enum.Parse<HourMinuteMode>(HourMinuteMode, ignoreCase: true),
-        FixedMinute  = FixedMinute,
-        IsEnabled    = true,
+        FixedMinute      = FixedMinute,
+        IsEnabled        = true,
     };
 }

@@ -5,37 +5,43 @@ using Microsoft.EntityFrameworkCore;
 namespace Autoshitposter.Services;
 
 /// <summary>
-/// Читает ChannelSchedule из БД и находит следующий свободный слот публикации.
-/// Scoped — один экземпляр на запрос.
+/// Reads ChannelSchedule from DB and finds the next free publishing slot.
+/// Scoped — one instance per request.
 /// </summary>
 public class ScheduleService(AppDbContext db)
 {
-    private ChannelSchedule? _cached;
+    private readonly Dictionary<int, ChannelSchedule> _cache = new();
 
-    public async Task<ChannelSchedule> GetScheduleAsync(CancellationToken ct = default)
-        => _cached ??= await db.ChannelSchedules.SingleAsync(ct);
+    public async Task<ChannelSchedule?> GetScheduleAsync(int channelId, CancellationToken ct = default)
+    {
+        if (_cache.TryGetValue(channelId, out var cached)) return cached;
+        var schedule = await db.ChannelSchedules.FindAsync([channelId], ct);
+        if (schedule != null) _cache[channelId] = schedule;
+        return schedule;
+    }
 
     public TimeZoneInfo GetTimezone(ChannelSchedule schedule)
         => TimeZoneInfo.FindSystemTimeZoneById(schedule.TimeZone);
 
     /// <summary>
-    /// Возвращает UTC-время ближайшего свободного слота (поиск до 30 дней вперёд).
+    /// Returns the UTC time of the nearest free slot for the given channel (searches up to 30 days ahead).
     ///
-    /// Логика определения занятости слота:
-    ///   Режим Hours   → весь час считается занятым, если в нём уже есть пост в очереди.
-    ///   Режим Minutes → слот занят, если ближайший пост в очереди находится в пределах intervalValue/2 минут.
+    /// Hours mode   — the whole hour is occupied if any queued post already lives in it.
+    /// Minutes mode — a slot is occupied if any queued post is within intervalValue/2 minutes.
     ///
-    /// ВАЖНО: вызывающий код должен держать блокировку (PhotoLock в BotUpdateHandler)
-    /// на весь период NextSlotAsync + SaveChanges, чтобы конкурентные запросы не получили одинаковый слот.
+    /// IMPORTANT: the caller must hold PhotoLock across NextSlotAsync + SaveChanges so concurrent
+    /// batch uploads don't receive the same slot.
     /// </summary>
-    public async Task<DateTime> NextSlotAsync(CancellationToken ct = default)
+    public async Task<DateTime> NextSlotAsync(int channelId, CancellationToken ct = default)
     {
-        var schedule  = await GetScheduleAsync(ct);
-        var tz        = GetTimezone(schedule);
-        var nowLocal  = TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, tz);
+        var schedule = await GetScheduleAsync(channelId, ct)
+                       ?? throw new InvalidOperationException($"No schedule for channel {channelId}");
+
+        var tz       = GetTimezone(schedule);
+        var nowLocal = TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, tz);
 
         var occupiedLocal = (await db.Posts
-                .Where(p => p.Status == PostStatus.Queued)
+                .Where(p => p.ManagedChannelId == channelId && p.Status == PostStatus.Queued)
                 .Select(p => p.ScheduledAt)
                 .ToListAsync(ct))
             .Select(u => TimeZoneInfo.ConvertTimeFromUtc(u, tz))
@@ -64,7 +70,6 @@ public class ScheduleService(AppDbContext db)
             }
         }
 
-        // Крайний fallback: 25 часов вперёд — за пределами любого нормального 30-дневного окна
         return DateTime.UtcNow.AddHours(25);
     }
 }

@@ -22,11 +22,41 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
 
         NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
 
+        modelBuilder.Entity("Autoshitposter.Domain.BotUser", b =>
+        {
+            b.Property<long>("Id")
+                .HasColumnType("bigint")
+                .HasColumnName("id");
+
+            b.Property<DateTime>("CreatedAt")
+                .HasColumnType("timestamp with time zone")
+                .HasColumnName("created_at");
+
+            b.Property<string>("FirstName")
+                .HasMaxLength(128)
+                .HasColumnType("character varying(128)")
+                .HasColumnName("first_name");
+
+            b.Property<DateTime>("LastSeenAt")
+                .HasColumnType("timestamp with time zone")
+                .HasColumnName("last_seen_at");
+
+            b.Property<string>("Username")
+                .HasMaxLength(64)
+                .HasColumnType("character varying(64)")
+                .HasColumnName("username");
+
+            b.HasKey("Id")
+                .HasName("pk_bot_users");
+
+            b.ToTable("bot_users");
+        });
+
         modelBuilder.Entity("Autoshitposter.Domain.ChannelSchedule", b =>
         {
-            b.Property<int>("Id")
+            b.Property<int>("ManagedChannelId")
                 .HasColumnType("integer")
-                .HasColumnName("id");
+                .HasColumnName("managed_channel_id");
 
             b.Property<int?>("FixedMinute")
                 .HasColumnType("integer")
@@ -62,10 +92,76 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                 .HasColumnType("time without time zone")
                 .HasColumnName("window_start");
 
-            b.HasKey("Id")
+            b.HasKey("ManagedChannelId")
                 .HasName("pk_channel_schedules");
 
             b.ToTable("channel_schedules");
+
+            b.HasOne("Autoshitposter.Domain.ManagedChannel", "Channel")
+                .WithOne("Schedule")
+                .HasForeignKey("Autoshitposter.Domain.ChannelSchedule", "ManagedChannelId")
+                .HasConstraintName("fk_channel_schedules_channel")
+                .OnDelete(DeleteBehavior.Cascade)
+                .IsRequired();
+
+            b.Navigation("Channel");
+        });
+
+        modelBuilder.Entity("Autoshitposter.Domain.ManagedChannel", b =>
+        {
+            b.Property<int>("Id")
+                .ValueGeneratedOnAdd()
+                .HasColumnType("integer")
+                .HasColumnName("id")
+                .HasAnnotation("Npgsql:ValueGenerationStrategy", NpgsqlValueGenerationStrategy.IdentityByDefaultColumn);
+
+            b.Property<DateTime>("CreatedAt")
+                .HasColumnType("timestamp with time zone")
+                .HasColumnName("created_at");
+
+            b.Property<string>("Footer")
+                .HasMaxLength(512)
+                .HasColumnType("character varying(512)")
+                .HasColumnName("footer");
+
+            b.Property<bool>("IsActive")
+                .HasColumnType("boolean")
+                .HasColumnName("is_active");
+
+            b.Property<long>("OwnerUserId")
+                .HasColumnType("bigint")
+                .HasColumnName("owner_user_id");
+
+            b.Property<string>("TelegramChannelId")
+                .IsRequired()
+                .HasMaxLength(100)
+                .HasColumnType("character varying(100)")
+                .HasColumnName("telegram_channel_id");
+
+            b.Property<string>("Title")
+                .HasMaxLength(256)
+                .HasColumnType("character varying(256)")
+                .HasColumnName("title");
+
+            b.HasKey("Id")
+                .HasName("pk_managed_channels");
+
+            b.HasIndex("OwnerUserId")
+                .HasDatabaseName("ix_managed_channels_owner_user_id");
+
+            b.HasIndex("TelegramChannelId")
+                .HasDatabaseName("ix_managed_channels_telegram_channel_id");
+
+            b.ToTable("managed_channels");
+
+            b.HasOne("Autoshitposter.Domain.BotUser", "Owner")
+                .WithMany("ManagedChannels")
+                .HasForeignKey("OwnerUserId")
+                .HasConstraintName("fk_managed_channels_owner")
+                .OnDelete(DeleteBehavior.Cascade)
+                .IsRequired();
+
+            b.Navigation("Owner");
         });
 
         modelBuilder.Entity("Autoshitposter.Domain.Post", b =>
@@ -89,9 +185,13 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                 .HasColumnType("character varying(200)")
                 .HasColumnName("file_id");
 
-            b.Property<int>("MediaType")
+            b.Property<int?>("ManagedChannelId")
                 .HasColumnType("integer")
+                .HasColumnName("managed_channel_id");
+
+            b.Property<int>("MediaType")
                 .HasDefaultValue(0)
+                .HasColumnType("integer")
                 .HasColumnName("media_type");
 
             b.Property<DateTime?>("PublishedAt")
@@ -102,6 +202,21 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                 .HasColumnType("timestamp with time zone")
                 .HasColumnName("scheduled_at");
 
+            b.Property<bool>("SkipFooter")
+                .HasDefaultValue(false)
+                .HasColumnType("boolean")
+                .HasColumnName("skip_footer");
+
+            b.Property<string>("SourceChannelId")
+                .HasMaxLength(200)
+                .HasColumnType("character varying(200)")
+                .HasColumnName("source_channel_id");
+
+            b.Property<string>("SourceChannelTitle")
+                .HasMaxLength(256)
+                .HasColumnType("character varying(256)")
+                .HasColumnName("source_channel_title");
+
             b.Property<int>("Status")
                 .HasColumnType("integer")
                 .HasColumnName("status");
@@ -109,10 +224,74 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
             b.HasKey("Id")
                 .HasName("pk_posts");
 
+            b.HasIndex("ManagedChannelId")
+                .HasDatabaseName("ix_posts_managed_channel_id");
+
             b.HasIndex("Status", "ScheduledAt")
                 .HasDatabaseName("ix_posts_status_scheduled_at");
 
             b.ToTable("posts");
+
+            b.HasOne("Autoshitposter.Domain.ManagedChannel", "Channel")
+                .WithMany("Posts")
+                .HasForeignKey("ManagedChannelId")
+                .HasConstraintName("fk_posts_channel")
+                .OnDelete(DeleteBehavior.SetNull);
+
+            b.Navigation("Channel");
+        });
+
+        modelBuilder.Entity("Autoshitposter.Domain.SentNotification", b =>
+        {
+            b.Property<int>("Id")
+                .ValueGeneratedOnAdd()
+                .HasColumnType("integer")
+                .HasColumnName("id")
+                .HasAnnotation("Npgsql:ValueGenerationStrategy", NpgsqlValueGenerationStrategy.IdentityByDefaultColumn);
+
+            b.Property<int>("ManagedChannelId")
+                .HasColumnType("integer")
+                .HasColumnName("managed_channel_id");
+
+            b.Property<DateTime>("QueueEndWhenSent")
+                .HasColumnType("timestamp with time zone")
+                .HasColumnName("queue_end_when_sent");
+
+            b.Property<DateTime>("SentAt")
+                .HasColumnType("timestamp with time zone")
+                .HasColumnName("sent_at");
+
+            b.Property<int>("Type")
+                .HasColumnType("integer")
+                .HasColumnName("type");
+
+            b.HasKey("Id")
+                .HasName("pk_sent_notifications");
+
+            b.HasIndex("ManagedChannelId", "Type")
+                .HasDatabaseName("ix_sent_notifications_channel_type");
+
+            b.ToTable("sent_notifications");
+
+            b.HasOne("Autoshitposter.Domain.ManagedChannel", "Channel")
+                .WithMany()
+                .HasForeignKey("ManagedChannelId")
+                .HasConstraintName("fk_sent_notifications_channel")
+                .OnDelete(DeleteBehavior.Cascade)
+                .IsRequired();
+
+            b.Navigation("Channel");
+        });
+
+        modelBuilder.Entity("Autoshitposter.Domain.ManagedChannel", b =>
+        {
+            b.Navigation("Posts");
+            b.Navigation("Schedule");
+        });
+
+        modelBuilder.Entity("Autoshitposter.Domain.BotUser", b =>
+        {
+            b.Navigation("ManagedChannels");
         });
 #pragma warning restore 612, 618
     }
